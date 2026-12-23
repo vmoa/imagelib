@@ -461,3 +461,40 @@ Uses `moto` to mock AWS (add `moto[s3]` to `requirements-dev.txt`).
 
 **`fitsdb.py update:storage` migration**:
 - `test_update_storage_adds_columns` — run migration against an in-memory DB, verify `storage_backend` and `s3_key` columns exist with correct defaults.
+
+---
+
+## Phase 5 — Production Server Upgrade (priority: high)
+
+### Background
+
+The production server's OS release and system Python stack are past end-of-life and need replacing. imagelib runs on the apt-packaged Python, Flask and astropy, which are several major versions behind `requirements.txt` and CI. Production, CI and dev therefore run different code paths, and changes have to be checked by hand against the older production versions (as PR #58 was). CI is pinned to `ubuntu-24.04` only to keep a Python version that matches production.
+
+The server is shared: it hosts other services and sites besides imagelib, so the upgrade is planned for the whole server. A private inventory of the current host, kept outside this public repo, lists every service and version that needs carrying over.
+
+### Approach: build a new instance, don't upgrade in place
+
+An in-place upgrade would take several release-upgrade hops, each putting every service at risk at once with no clean way back. Instead:
+
+1. Launch a new instance with a current Ubuntu LTS alongside the old one.
+2. Install and configure each service on it from scratch, recording the steps so the server can be rebuilt.
+3. Run imagelib from a **venv installed from `requirements.txt`** (mod_wsgi `python-home=`) instead of apt packages, so production, CI and dev use the same pinned versions.
+4. Test against a snapshot copy of the `/home/nas` data volume attached to the new instance.
+5. Cut over in a maintenance window: stop the ingest cron and smart_push, move the `/home/nas` volume and the public address to the new instance, verify, re-enable crons.
+6. Keep the old instance stopped (not terminated) for rollback until the new one has been stable for a few weeks.
+
+### Decisions needed
+
+- **Ubuntu release**: 26.04 LTS (longer support window) or 24.04 LTS (more mature packages). Recommendation: 26.04.
+- **Instance size**: the current instance has 2 GB RAM, shared by large `.fits` download decompression, astropy ingest and the other services. Consider 4 GB.
+- **Root disk size**: the current 30 GB root disk has already filled up once (2026-12-19).
+- **Scope**: move everything to the new instance, or split some services onto other hosts at the same time. Each service needs an owner to confirm its config and test it after cutover.
+- **Order relative to 4f (S3 archival)**: `/home/nas` is at 78% against the 80% trigger. 4f needs `boto3`, which is simpler to add on the venv-based stack. If the upgrade can happen within a few weeks, do it first. Otherwise build 4f for both stacks, or free space some other way (e.g. remove the unused `Maxim`/`Processed` folders, see Phase 4 Background).
+
+### imagelib code work
+
+- Bump `requirements.txt` to versions supported by the new Python (astropy 6+/7, numpy 2, Flask 3); fix anything that breaks (`CompImageHDU` handling, numpy 2 dtype changes).
+- Move CI to the same Python version and a matching runner image.
+- `etc/100-imagelib.conf`: add `python-home=` for the venv; review `Timeout` and `threads`.
+- `bin/deploy.sh`: create and update the venv from `requirements.txt`.
+- Update `CLAUDE.md` and this plan once the new server is live.
