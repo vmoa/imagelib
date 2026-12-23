@@ -4,7 +4,7 @@ on: [push, pull_request]
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # last image with Python 3.8 builds; 3.8 matches production
 
     steps:
       - uses: actions/checkout@v6
