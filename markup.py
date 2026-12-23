@@ -40,6 +40,11 @@ class _ChunkSink:
 
 def _zip_add(zip, sink, zinfo, src):
     '''Copy file object `src` into `zip` as `zinfo`, yielding ZIP output as it is produced.'''
+    # A hand-built ZipInfo doesn't inherit the ZipFile's compresslevel (zip.write()
+    # copies it, zip.open() doesn't), so deflate would fall back to zlib's default
+    # level 6: about 5x slower than level 1 on FITS data.  Python 3.13+ has a public
+    # ZipInfo.compress_level; _compresslevel works from 3.7 on.
+    zinfo._compresslevel = zip.compresslevel
     with zip.open(zinfo, 'w') as dst:
         while True:
             block = src.read(ZIP_CHUNK)

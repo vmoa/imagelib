@@ -204,6 +204,29 @@ def test_zipit_stream_mixed_files_intact(fresh_db, tmp_path):
         assert zf.read('a.fits') == open(fits_file, 'rb').read()
 
 
+def test_zipit_deflates_at_level_1(fresh_db, tmp_path, monkeypatch):
+    """Deflated entries must use compresslevel 1 (level 6 made .fits downloads ~5x slower)."""
+    import zlib
+    levels = []
+    real = zlib.compressobj
+    monkeypatch.setattr(zlib, 'compressobj',
+                        lambda level=-1, *a, **kw: levels.append(level) or real(level, *a, **kw))
+    fitsz_file = str(tmp_path / 'c.fits.fz')
+    make_fitsz_file(fitsz_file)
+    fresh_db.insert(dict(
+        target='M 51', object='NGC 5194', date='2024-06-01',
+        timestamp='2024-06-01T04:30:00', filter='Clear', binning='2x2',
+        exposure=300.0, x=200, y=100,
+        path=fitsz_file, preview='/t/p.png', thumbnail='/t/t.png', imagetype='tgt',
+    ))
+    recid = fresh_db.con.cursor().execute(
+        "SELECT id FROM fits WHERE path = ?", [fitsz_file]).fetchone()[0]
+
+    m = markup_module.Markup()
+    _zip_bytes(m.zipit(str(recid), fmt='fits'))
+    assert levels and all(l == 1 for l in levels), levels
+
+
 # ---------------------------------------------------------------------------
 # buildWhere_orgproject / buildWhere_observatory / buildWhere_observer (3e)
 # ---------------------------------------------------------------------------
