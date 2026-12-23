@@ -76,7 +76,10 @@ function setRecids() {
         alert("Zoinks! You cannot download zero images!")
         return(false);
     } else {
-        ret = confirm("Downloading " + dlist.length + " images; this might take a while.")
+        ret = confirm("Downloading " + dlist.length + " images.\n\n" +
+                      "The download will appear in your browser's downloads within a few seconds " +
+                      "and show its progress there. Large selections, especially as .fits, can take " +
+                      "many minutes. Please let it finish rather than starting it again.")
         if (ret) {
             console.log("Download confirmed")
             document.dlform.recids.value = dlist.join(",");

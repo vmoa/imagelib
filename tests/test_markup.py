@@ -103,6 +103,14 @@ def test_find_start_date_beyond_end_wraps_to_zero(m):
 # zipit
 # ---------------------------------------------------------------------------
 
+def _zip_bytes(result):
+    """Drain zipit()'s (name, generator) into an in-memory file for ZipFile."""
+    import io
+    name, chunks = result
+    assert name.startswith('fits_') and name.endswith('.zip')
+    return io.BytesIO(b''.join(chunks))
+
+
 def test_zipit_returns_valid_zip(fresh_db, tmp_path):
     """zipit() should produce a readable ZIP containing the requested file."""
     fits_file = str(tmp_path / 'target.fits')
@@ -119,9 +127,8 @@ def test_zipit_returns_valid_zip(fresh_db, tmp_path):
     recid = cur.execute("SELECT id FROM fits WHERE path = ?", [fits_file]).fetchone()[0]
 
     m = markup_module.Markup()
-    zip_path = m.zipit(str(recid))
+    zip_path = _zip_bytes(m.zipit(str(recid)))
 
-    assert os.path.exists(zip_path)
     with zipfile.ZipFile(zip_path) as zf:
         names = zf.namelist()
     assert 'target.fits' in names
@@ -144,7 +151,7 @@ def test_zipit_filename_is_basename(fresh_db, tmp_path):
     recid = cur.execute("SELECT id FROM fits WHERE path = ?", [fits_file]).fetchone()[0]
 
     m = markup_module.Markup()
-    zip_path = m.zipit(str(recid))
+    zip_path = _zip_bytes(m.zipit(str(recid)))
 
     with zipfile.ZipFile(zip_path) as zf:
         assert 'image.fits' in zf.namelist()
@@ -166,10 +173,35 @@ def test_zipit_fitsz_served_as_fz(fresh_db, tmp_path):
     recid = cur.execute("SELECT id FROM fits WHERE path = ?", [fitsz_file]).fetchone()[0]
 
     m = markup_module.Markup()
-    zip_path = m.zipit(str(recid), fmt='fz')
+    zip_path = _zip_bytes(m.zipit(str(recid), fmt='fz'))
 
     with zipfile.ZipFile(zip_path) as zf:
         assert 'image.fits.fz' in zf.namelist()
+
+
+def test_zipit_stream_mixed_files_intact(fresh_db, tmp_path):
+    """A streamed ZIP of .fits + .fits.fz passes CRC checks; .fz is stored byte-for-byte."""
+    fits_file = str(tmp_path / 'a.fits')
+    fitsz_file = str(tmp_path / 'b.fits.fz')
+    make_fits_file(fits_file)
+    make_fitsz_file(fitsz_file)
+    ids = []
+    for p in (fits_file, fitsz_file):
+        fresh_db.insert(dict(
+            target='M 51', object='NGC 5194', date='2024-06-01',
+            timestamp='2024-06-01T04:30:00', filter='Clear', binning='2x2',
+            exposure=300.0, x=200, y=100,
+            path=p, preview=p + '.png', thumbnail=p + '-thumb.png', imagetype='tgt',
+        ))
+        ids.append(str(fresh_db.con.cursor().execute(
+            "SELECT id FROM fits WHERE path = ?", [p]).fetchone()[0]))
+
+    m = markup_module.Markup()
+    with zipfile.ZipFile(_zip_bytes(m.zipit(','.join(ids)))) as zf:
+        assert zf.testzip() is None
+        assert zf.getinfo('b.fits.fz').compress_type == zipfile.ZIP_STORED
+        assert zf.read('b.fits.fz') == open(fitsz_file, 'rb').read()
+        assert zf.read('a.fits') == open(fits_file, 'rb').read()
 
 
 # ---------------------------------------------------------------------------
@@ -221,7 +253,7 @@ def test_zipit_fitsz_decompressed_to_fits(fresh_db, tmp_path):
     recid = cur.execute("SELECT id FROM fits WHERE path = ?", [fitsz_file]).fetchone()[0]
 
     m = markup_module.Markup()
-    zip_path = m.zipit(str(recid), fmt='fits')
+    zip_path = _zip_bytes(m.zipit(str(recid), fmt='fits'))
 
     with zipfile.ZipFile(zip_path) as zf:
         names = zf.namelist()

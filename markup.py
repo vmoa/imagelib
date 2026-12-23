@@ -16,6 +16,40 @@ from astropy.io import fits as astrofits
 
 import fitsdb
 
+ZIP_CHUNK = 1024 * 1024
+
+
+class _ChunkSink:
+    '''Write-only, unseekable file object that buffers ZIP output until drained.
+    zipfile sees there is no seek/tell and writes streaming-safe entries.'''
+    def __init__(self):
+        self.buf = bytearray()
+
+    def write(self, b):
+        self.buf += b
+        return len(b)
+
+    def flush(self):
+        pass
+
+    def drain(self):
+        b = bytes(self.buf)
+        self.buf.clear()
+        return b
+
+
+def _zip_add(zip, sink, zinfo, src):
+    '''Copy file object `src` into `zip` as `zinfo`, yielding ZIP output as it is produced.'''
+    with zip.open(zinfo, 'w') as dst:
+        while True:
+            block = src.read(ZIP_CHUNK)
+            if not block:
+                break
+            dst.write(block)
+            yield sink.drain()
+    yield sink.drain()
+
+
 class Markup:
 
     thumb_max = 64    # Number of thumbnails to display (rounded up to fill the grouping)
@@ -338,7 +372,13 @@ class Markup:
         return(images)
 
     def zipit(self, recidstr, fmt='fz'):
-        '''Query the database for specified record IDs, zip up the fits files and return zip file path.'''
+        '''Return (download_name, generator) for a ZIP of the specified record IDs.
+
+        The ZIP is streamed: the generator yields bytes as each file is added, so
+        the browser starts receiving data (and showing progress) immediately and
+        nothing is written to disk.  The old temp-file approach built multi-GB
+        ZIPs before sending a byte, outlasting Apache's 300s timeout and leaking
+        the file.'''
         logging.debug("zipit({}, fmt={})".format(recidstr, fmt))
         recids = recidstr.split(',')
         qmarks = list()
@@ -349,16 +389,18 @@ class Markup:
         cur = self.db.con.cursor()
         sql = "select id, path from fits where id in ({}) order by id".format(questionmarks)
         logging.debug("{} [{}]".format(sql, recids))
-        rows = cur.execute(sql, recids)
-        logging.debug("returned {} rows".format(rows.rowcount))
+        rows = cur.execute(sql, recids).fetchall()
+        logging.debug("returned {} rows".format(len(rows)))
 
-        # Experiments show that at compressionlevel=1, the zip file is 3% larger than at =9, but 9 takes 5 times as long
         self.sequence += 1
-        datestr = time.strftime('%Y-%m-%d')
-        tempfn = '/tmp/fits_{}_{:04d}.zip'.format(datestr, self.sequence)
-        if (os.path.exists(tempfn)):
-            os.remove(tempfn)
-        with zipfile.ZipFile(tempfn, mode='x', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zip:
+        name = 'fits_{}_{:04d}.zip'.format(time.strftime('%Y-%m-%d'), self.sequence)
+        return name, self._zipstream(rows, fmt)
+
+    def _zipstream(self, rows, fmt):
+        '''Generator yielding the bytes of a ZIP containing the files in `rows`.'''
+        sink = _ChunkSink()
+        # Experiments show that at compressionlevel=1, the zip file is 3% larger than at =9, but 9 takes 5 times as long
+        with zipfile.ZipFile(sink, mode='w', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zip:
             for row in rows:
                 logging.debug("adding {}".format(row))
                 id, path = row
@@ -405,13 +447,22 @@ class Markup:
                         buf = io.BytesIO()
                         astrofits.HDUList(final_hdus).writeto(buf, output_verify='silentfix')
                         buf.seek(0)
-                        zip.writestr(arcname, buf.read())
+                        zinfo = zipfile.ZipInfo(arcname, date_time=time.localtime()[:6])
+                        zinfo.compress_type = zipfile.ZIP_DEFLATED
+                        yield from _zip_add(zip, sink, zinfo, buf)
+                        del buf, final_hdus, decomp_hdus  # free before the next file
                     else:
-                        zip.write(path, arcname=arcname)
+                        zinfo = zipfile.ZipInfo.from_file(path, arcname)
+                        zinfo.compress_type = zipfile.ZIP_DEFLATED
+                        with open(path, 'rb') as src:
+                            yield from _zip_add(zip, sink, zinfo, src)
                 else:
-                    zip.write(path, arcname=os.path.basename(path))
-        logging.debug("return({})".format(tempfn))
-        return(tempfn)
+                    # .fz is already Rice-compressed: store it rather than deflate again
+                    zinfo = zipfile.ZipInfo.from_file(path, os.path.basename(path))
+                    zinfo.compress_type = zipfile.ZIP_STORED if path.endswith('.fz') else zipfile.ZIP_DEFLATED
+                    with open(path, 'rb') as src:
+                        yield from _zip_add(zip, sink, zinfo, src)
+        yield sink.drain()  # central directory, written when the ZipFile closes
 
     def fetchDeets(self, recid):
         '''Return formatted HTML of the FITS details for `recid`.'''

@@ -98,6 +98,13 @@ def test_download_zip_contains_fits_file(client, seeded):
         assert 'M51_300s.fits' in zf.namelist()
 
 
+def test_download_streams_attachment(client, seeded):
+    r = client.post('/download', data={'recids': str(seeded['recid'])})
+    assert r.status_code == 200
+    cd = r.headers['Content-Disposition']
+    assert cd.startswith('attachment; filename=fits_') and cd.endswith('.zip')
+
+
 @pytest.fixture(scope='session')
 def seeded_fitsz(tmp_path_factory, _session_db):
     """Create a real .fits.fz file and a matching DB record."""

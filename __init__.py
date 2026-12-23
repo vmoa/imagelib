@@ -80,11 +80,11 @@ def search():
 def download():
     app.logger.debug("download({})".format(flask.request.form.get('recids')))
     fmt = flask.request.form.get('fmt', 'fz')
-    tempfn = markup.zipit(flask.request.form.get('recids'), fmt=fmt)
-    app.logger.debug("sending {}".format(tempfn))
-    response = flask.send_file(tempfn, as_attachment=True)
+    name, chunks = markup.zipit(flask.request.form.get('recids'), fmt=fmt)
+    app.logger.debug("streaming {}".format(name))
+    response = flask.Response(chunks, mimetype='application/zip')
+    response.headers['Content-Disposition'] = 'attachment; filename={}'.format(name)
     return response
-    # unlink(tempfn)
 
 @app.route('/deets', methods=['GET'])
 def deets():
